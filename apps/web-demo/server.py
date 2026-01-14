@@ -391,7 +391,7 @@ async def health_check():
 if __name__ == "__main__":
     import uvicorn
     
-    host = os.getenv("HOST", "0.0.0.0")
+    host = os.getenv("HOST", "localhost")
     port = int(os.getenv("PORT", "8000"))
     
     print(f"[web-demo] Starting MiroFlow Web Demo at http://{host}:{port}")

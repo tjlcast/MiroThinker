@@ -1,0 +1,45 @@
+# MiroThinker Web Demo API 测试
+
+### 获取首页
+GET http://localhost:8000/
+
+###
+
+### 测试流式查询接口
+GET http://localhost:8000/api/stream?query=hello%20world&task_id={{task_id}}
+
+> {%
+    client.global.set("task_id", "test-" + Math.random().toString(36).substring(2, 15));
+    client.test("Request is sent", function() {
+        client.assert(response.status === 200);
+        client.log("Task ID: " + client.global.get("task_id"));
+    });
+%}
+
+###
+
+### 使用默认task_id的流式查询
+GET http://localhost:8000/api/stream?query=How%20are%20you
+
+###
+
+### 带指定task_id的流式查询
+GET http://localhost:8000/api/stream?query=What%20is%20the%20weather%20today&task_id=custom-task-id
+
+###
+
+### 停止任务
+POST http://localhost:8000/api/stop?task_id={{task_id}}
+
+###
+
+# 以下是对应的curl命令
+
+# 获取首页
+curl -X GET http://localhost:8000/
+
+# 流式查询接口
+curl -X GET "http://localhost:8000/api/stream?query=hello%20world&task_id=321"
+
+# 停止任务
+curl -X POST "http://localhost:8000/api/stop?task_id=test-task-id"
