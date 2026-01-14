@@ -138,13 +138,13 @@ def load_miroflow_config(config_overrides: Optional[dict] = None) -> DictConfig:
 
     # Map provider names to config files
     provider_config_map = {
-        "anthropic": "claude",
-        "openai": "openai",
-        "deepseek": "deepseek",
+        "anthropic": "claude-3-7",
+        "openai": "gpt-5",
+        "deepseek": "gpt-5",
         "qwen": "qwen-3",
-        "private": "private",
+        "private": "default",
     }
-
+    
     llm_config = provider_config_map.get(llm_provider, "qwen-3")
     
     overrides.extend([

@@ -8,9 +8,9 @@
       "program": "${workspaceFolder}/apps/web-demo/server.py",
       "console": "integratedTerminal",
       "env": {
-        "DEFAULT_AGENT_SET": "mirothinker_v1.5_keep5_max200",
+        "DEFAULT_AGENT_SET": "demo",
         "DEFAULT_LLM_PROVIDER": "openai",
-        "BASE_URL": "http://localhost:61002/v1"
+        "BASE_URL": "http://121.40.102.152:9966/v1"
       },
       "cwd": "${workspaceFolder}/apps/web-demo"
     },
@@ -26,6 +26,22 @@
         "BASE_URL": "http://localhost:61002/v1"
       },
       "cwd": "${workspaceFolder}/apps/web-demo"
-    }
+    },
+    {
+      "name": "npm run dev",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/apps/web-demo/frontend",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
+      "port": 9229,
+      "console": "integratedTerminal",
+      "skipFiles": [
+        "<node_internals>/**"
+      ]
+    },
   ]
 }

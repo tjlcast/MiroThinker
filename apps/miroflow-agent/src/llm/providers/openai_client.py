@@ -261,7 +261,7 @@ class OpenAIClient(BaseClient):
                         self.task_log.log_step(
                             "warning",
                             "LLM | API Error",
-                            f"Error (attempt {attempt + 1}/{max_retries}): {str(e)}, retrying...",
+                            f"Error (attempt {attempt + 1}/{max_retries}): {str(e)}, retrying {self.client.base_url}...",
                         )
                         await asyncio.sleep(base_wait_time)
                         continue
