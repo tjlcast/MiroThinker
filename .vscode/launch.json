@@ -1,0 +1,31 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Launch Web Demo Server",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/apps/web-demo/server.py",
+      "console": "integratedTerminal",
+      "env": {
+        "DEFAULT_AGENT_SET": "mirothinker_v1.5_keep5_max200",
+        "DEFAULT_LLM_PROVIDER": "openai",
+        "BASE_URL": "http://localhost:61002/v1"
+      },
+      "cwd": "${workspaceFolder}/apps/web-demo"
+    },
+    {
+      "name": "Launch Mock Web Demo Server",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/apps/web-demo/mock_server.py",
+      "console": "integratedTerminal",
+      "env": {
+        "DEFAULT_AGENT_SET": "mirothinker_v1.5_keep5_max200",
+        "DEFAULT_LLM_PROVIDER": "openai",
+        "BASE_URL": "http://localhost:61002/v1"
+      },
+      "cwd": "${workspaceFolder}/apps/web-demo"
+    }
+  ]
+}

@@ -1,0 +1,1001 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MiroFlow DeepResearch</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+    <div class="container">
+        <!-- Header -->
+        <header class="header">
+            <div class="logo">
+                <span class="logo-icon">🧠</span>
+                <span class="logo-text">MiroFlow DeepResearch</span>
+            </div>
+            <span class="badge">Private</span>
+        </header>
+
+        <!-- Main Content -->
+        <main class="main-content" id="chatContainer">
+            <div class="welcome-message" id="welcomeMessage">
+                <h2>👋 欢迎使用 MiroFlow</h2>
+                <p>输入您的问题，AI将帮您搜索和分析信息</p>
+            </div>
+        </main>
+
+        <!-- Input Area -->
+        <footer class="input-area">
+            <!-- File Preview Area -->
+            <div id="filePreview" class="file-preview" style="display: none;">
+                <div class="file-preview-item">
+                    <span id="filePreviewName"></span>
+                    <span id="filePreviewSize"></span>
+                    <button onclick="removeUploadedFile()" class="file-remove-btn">×</button>
+                </div>
+            </div>
+            <div class="input-container">
+                <!-- Hidden file input -->
+                <input type="file" id="fileInput" accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.doc,.docx"
+                    style="display: none;" onchange="handleFileSelect(event)">
+                <!-- Upload button -->
+                <button id="uploadBtn" onclick="document.getElementById('fileInput').click()" title="上传文件"
+                    class="upload-btn">
+                    <span>📎</span>
+                </button>
+                <textarea id="queryInput" placeholder="输入您的问题... 可上传图片或PDF让AI分析" rows="1"
+                    onkeydown="handleKeyDown(event)"></textarea>
+                <button id="stopBtn" onclick="stopQuery()" title="停止" style="display: none;">
+                    <span class="stop-icon">■</span>
+                </button>
+                <button id="sendBtn" onclick="sendQuery()" title="发送">
+                    <span class="send-icon">➤</span>
+                </button>
+            </div>
+            <p class="disclaimer">MiroFlow 由内部 LLM 驱动，结果仅供参考 | 支持上传图片/PDF</p>
+        </footer>
+    </div>
+
+    <script>
+        // State
+        let currentEventSource = null;
+        let currentTaskId = null;
+        let agentState = {};
+        let uploadedFile = null;  // {filename, path, size, type}
+
+        // Global references storage for citation recall (populated by refs_data event)
+        let globalReferences = {};  // {1: {id, title, source, snippet, date, url}, ...}
+
+        // DOM Elements
+        const chatContainer = document.getElementById('chatContainer');
+        const queryInput = document.getElementById('queryInput');
+        const sendBtn = document.getElementById('sendBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const welcomeMessage = document.getElementById('welcomeMessage');
+        const fileInput = document.getElementById('fileInput');
+        const filePreview = document.getElementById('filePreview');
+        const filePreviewName = document.getElementById('filePreviewName');
+        const filePreviewSize = document.getElementById('filePreviewSize');
+
+        // File upload handlers
+        async function handleFileSelect(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            // Show uploading status
+            filePreview.style.display = 'flex';
+            filePreviewName.textContent = `⏳ 上传中: ${file.name}`;
+            filePreviewSize.textContent = '';
+
+            // Upload to server
+            const formData = new FormData();
+            formData.append('file', file);
+
+            try {
+                const response = await fetch('/api/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const result = await response.json();
+
+                if (result.success) {
+                    uploadedFile = result;
+                    const sizeKB = (result.size / 1024).toFixed(1);
+                    filePreviewName.textContent = `📎 ${result.filename}`;
+                    filePreviewSize.textContent = `(${sizeKB} KB)`;
+                } else {
+                    alert(result.error || '上传失败');
+                    removeUploadedFile();
+                }
+            } catch (error) {
+                alert('上传失败: ' + error.message);
+                removeUploadedFile();
+            }
+
+            // Reset file input
+            event.target.value = '';
+        }
+
+        function removeUploadedFile() {
+            uploadedFile = null;
+            filePreview.style.display = 'none';
+            filePreviewName.textContent = '';
+            filePreviewSize.textContent = '';
+        }
+
+        // Auto-resize textarea
+        queryInput.addEventListener('input', function () {
+            this.style.height = 'auto';
+            this.style.height = Math.min(this.scrollHeight, 150) + 'px';
+        });
+
+        // Handle Enter key
+        function handleKeyDown(event) {
+            if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                sendQuery();
+            }
+        }
+
+        // Send query
+        async function sendQuery() {
+            let query = queryInput.value.trim();
+            if (!query && !uploadedFile) return;
+
+            // If there's an uploaded file, append its info to the query
+            let displayQuery = query;
+            if (uploadedFile) {
+                // Use URL for VL servers to access via HTTP
+                const fileUrl = uploadedFile.url || uploadedFile.path;
+                const fileInfo = `\n\n[已上传文件: ${uploadedFile.filename} (URL: ${fileUrl})]`;
+                query = query + fileInfo;
+                displayQuery = `${queryInput.value.trim()}\n📎 ${uploadedFile.filename}`;
+            }
+
+            if (!query.trim()) return;
+
+            // Hide welcome message
+            if (welcomeMessage) {
+                welcomeMessage.style.display = 'none';
+            }
+
+            // Disable input, show stop button
+            queryInput.disabled = true;
+            sendBtn.disabled = true;
+            sendBtn.style.display = 'none';
+            stopBtn.style.display = 'flex';
+
+            // Clear file preview
+            removeUploadedFile();
+
+            // Create message container
+            const messageDiv = createMessageContainer(displayQuery);
+            chatContainer.appendChild(messageDiv);
+            scrollToBottom();
+
+            // Reset state
+            agentState = {
+                agents: {},
+                agentOrder: [],
+                currentAgentId: null,
+                errors: []
+            };
+
+            // Reset references for new query
+            globalReferences = {};
+            refCounter = 0;
+
+            // Connect to SSE
+            connectSSE(query, messageDiv);
+        }
+
+        // Stop query
+        async function stopQuery() {
+            if (currentTaskId) {
+                try {
+                    await fetch(`/api/stop?task_id=${currentTaskId}`, { method: 'POST' });
+                } catch (e) {
+                    console.error('Stop request failed:', e);
+                }
+            }
+            cleanup();
+        }
+
+        // Create message container
+        function createMessageContainer(query) {
+            const div = document.createElement('div');
+            div.className = 'message-container';
+            div.innerHTML = `
+                <div class="user-message">
+                    <div class="message-icon">📝</div>
+                    <div class="message-content">${escapeHtml(query)}</div>
+                </div>
+                <div class="assistant-message">
+                    <div class="message-icon">🤖</div>
+                    <div class="message-body">
+                        <div class="thinking-toggle" onclick="toggleThinking(this)">
+                            <span class="toggle-icon">▶</span>
+                            <span>显示思考过程</span>
+                        </div>
+                        <div class="thinking-process" style="display: none;"></div>
+                        <div class="final-answer"></div>
+                        <div class="loading-indicator">
+                            <div class="spinner"></div>
+                            <span>正在思考...</span>
+                        </div>
+                    </div>
+                </div>
+            `;
+            return div;
+        }
+
+        // Toggle thinking process visibility
+        function toggleThinking(element) {
+            const thinkingProcess = element.nextElementSibling;
+            const toggleIcon = element.querySelector('.toggle-icon');
+            const toggleText = element.querySelector('span:last-child');
+
+            if (thinkingProcess.style.display === 'none') {
+                thinkingProcess.style.display = 'block';
+                toggleIcon.textContent = '▼';
+                toggleText.textContent = '隐藏思考过程';
+            } else {
+                thinkingProcess.style.display = 'none';
+                toggleIcon.textContent = '▶';
+                toggleText.textContent = '显示思考过程';
+            }
+        }
+
+        // Connect to SSE endpoint
+        function connectSSE(query, messageDiv) {
+            const thinkingProcess = messageDiv.querySelector('.thinking-process');
+            const finalAnswer = messageDiv.querySelector('.final-answer');
+            const loadingIndicator = messageDiv.querySelector('.loading-indicator');
+
+            // Create task ID
+            currentTaskId = generateUUID();
+
+            // Build URL with query params
+            const params = new URLSearchParams({
+                query: query,
+                task_id: currentTaskId
+            });
+
+            currentEventSource = new EventSource(`/api/stream?${params.toString()}`);
+
+            currentEventSource.onmessage = function (event) {
+                try {
+                    const data = JSON.parse(event.data);
+                    handleEvent(data, thinkingProcess, finalAnswer);
+                    scrollToBottom();
+                } catch (e) {
+                    console.error('Parse error:', e);
+                }
+            };
+
+            currentEventSource.onerror = function (error) {
+                console.error('SSE Error:', error);
+                loadingIndicator.style.display = 'none';
+                if (finalAnswer.innerHTML === '') {
+                    finalAnswer.innerHTML = '<div class="error">连接出错，请重试</div>';
+                }
+                cleanup();
+            };
+
+            currentEventSource.addEventListener('done', function (event) {
+                loadingIndicator.style.display = 'none';
+                cleanup();
+            });
+        }
+
+        // Handle SSE event
+        function handleEvent(message, thinkingProcess, finalAnswer) {
+            const event = message.event;
+            const data = message.data || {};
+
+            switch (event) {
+                case 'start_of_agent':
+                    handleStartAgent(data, thinkingProcess);
+                    break;
+                case 'end_of_agent':
+                    handleEndAgent(data);
+                    break;
+                case 'tool_call':
+                    handleToolCall(data, thinkingProcess, finalAnswer);
+                    break;
+                case 'error':
+                    handleError(data, thinkingProcess);
+                    break;
+                case 'end_of_workflow':
+                    document.querySelector('.loading-indicator').style.display = 'none';
+                    break;
+            }
+        }
+
+        // Handle start of agent
+        function handleStartAgent(data, thinkingProcess) {
+            const agentId = data.agent_id;
+            const agentName = data.agent_name || 'Agent';
+
+            if (agentId && !agentState.agents[agentId]) {
+                agentState.agents[agentId] = {
+                    name: agentName,
+                    tools: []
+                };
+                agentState.agentOrder.push(agentId);
+
+                const agentDiv = document.createElement('div');
+                agentDiv.className = 'agent-section';
+                agentDiv.id = `agent-${agentId}`;
+                agentDiv.innerHTML = `<div class="agent-header">🧠 ${escapeHtml(agentName)}</div>`;
+                thinkingProcess.appendChild(agentDiv);
+            }
+            agentState.currentAgentId = agentId;
+        }
+
+        // Handle end of agent
+        function handleEndAgent(data) {
+            agentState.currentAgentId = null;
+        }
+
+        // Handle tool call
+        function handleToolCall(data, thinkingProcess, finalAnswer) {
+            const toolName = data.tool_name;
+            const toolCallId = data.tool_call_id;
+            const toolInput = data.tool_input || {};
+
+            // Get current agent section
+            const agentId = agentState.currentAgentId || agentState.agentOrder[agentState.agentOrder.length - 1];
+            let agentSection = thinkingProcess.querySelector(`#agent-${agentId}`);
+            if (!agentSection) {
+                agentSection = thinkingProcess;
+            }
+
+            // Handle refs_data - store refs from citation agent for final answer rendering
+            if (toolName === 'refs_data') {
+                const refs = toolInput.refs || [];
+                refs.forEach(ref => {
+                    globalReferences[ref.id] = ref;
+                });
+                console.log('Received refs_data:', refs.length, 'refs');
+                return;
+            }
+
+            // Handle show_text - display as final answer if at end
+            if (toolName === 'show_text') {
+                const text = toolInput.text || (toolInput.result && toolInput.result.text) || '';
+                if (text) {
+                    // Check if this is a final summary
+                    if (agentState.agentOrder.some(id => agentState.agents[id]?.name === 'Final Summary')) {
+                        finalAnswer.innerHTML = `<div class="final-answer-content">${formatFinalAnswer(text)}</div>`;
+                    } else {
+                        // Regular show_text in thinking process
+                        // Pass false to NOT render boxed content as heavy boxes in thoughts
+                        const textDiv = document.createElement('div');
+                        textDiv.className = 'tool-text';
+                        textDiv.innerHTML = formatMarkdown(text, false);
+                        agentSection.appendChild(textDiv);
+                    }
+                }
+                return;
+            }
+
+            // Handle other tools
+            let existingTool = toolCallId ? agentSection.querySelector(`#tool-${toolCallId}`) : null;
+
+            if (!existingTool && toolCallId) {
+                // Create new tool call display
+                const toolDiv = document.createElement('div');
+                toolDiv.className = 'tool-call';
+                toolDiv.id = `tool-${toolCallId}`;
+
+                const icon = getToolIcon(toolName);
+                const displayName = getToolDisplayName(toolName, toolInput);
+
+                toolDiv.innerHTML = `
+                    <div class="tool-header">
+                        <span class="tool-icon">${icon}</span>
+                        <span class="tool-name">${escapeHtml(displayName)}</span>
+                        <span class="tool-status loading">⏳</span>
+                    </div>
+                    <div class="tool-result"></div>
+                `;
+                agentSection.appendChild(toolDiv);
+                existingTool = toolDiv;
+            }
+
+            // Update tool result if we have one
+            if (existingTool && toolInput.result !== undefined) {
+                const statusSpan = existingTool.querySelector('.tool-status');
+                const resultDiv = existingTool.querySelector('.tool-result');
+
+                statusSpan.textContent = '✅';
+                statusSpan.className = 'tool-status done';
+
+                // Format result based on tool type
+                const result = toolInput.result;
+
+                // Special handling for search results
+                if (toolName === 'web_search' || toolName === 'baidu_search' || toolName === 'google_search') {
+                    resultDiv.innerHTML = formatSearchResults(result);
+                } else if (toolName === 'get_ref_detail') {
+                    // Special handling for ref detail - expandable card
+                    resultDiv.innerHTML = formatRefDetail(result);
+                } else if (toolName === 'execute_python' || toolName === 'run_python_code') {
+                    // Special handling for Python code execution - may contain base64 images
+                    resultDiv.innerHTML = formatPythonCodeResult(result);
+                } else if (typeof result === 'string' && result.length > 200) {
+                    resultDiv.innerHTML = `<details><summary>查看结果 (${result.length} 字符)</summary><pre>${escapeHtml(result.substring(0, 1000))}...</pre></details>`;
+                } else if (typeof result === 'object') {
+                    resultDiv.innerHTML = `<details><summary>查看结果</summary><pre>${escapeHtml(JSON.stringify(result, null, 2).substring(0, 1000))}</pre></details>`;
+                } else if (result) {
+                    resultDiv.innerHTML = `<div class="result-text">${escapeHtml(String(result))}</div>`;
+                }
+            }
+        }
+
+        // Format search results with titles - click to expand
+        // Also extracts refs data and stores in globalReferences
+        function formatSearchResults(result) {
+            try {
+                const resultStr = String(result);
+
+                // Remove JSON block from display (refs are now handled by refs_data event from Citation Agent)
+                const displayResult = resultStr.replace(/===REFS_DATA_START===[\s\S]*?===REFS_DATA_END===\n\n/, '');
+
+                // Parse visible result for display
+                const lines = String(result).split('\n').filter(line => line.trim());
+
+                // Find result blocks - each starts with a number and contains 标题, URL, 来源, 摘要
+                const resultBlocks = [];
+                let currentBlock = null;
+
+                for (const line of lines) {
+                    const trimmedLine = line.trim();
+
+                    // Check if this is a header line (like "共找到 X 条结果")
+                    if (trimmedLine.includes('共找到') && trimmedLine.includes('条结果')) {
+                        continue;
+                    }
+
+                    // Check if this is a new result (starts with number like "1." or "[1]")
+                    const newResultMatch = trimmedLine.match(/^[\[（]?(\d+)[\]）]?[\.\、:：]?\s*(.*)/);
+                    if (newResultMatch) {
+                        if (currentBlock) {
+                            resultBlocks.push(currentBlock);
+                        }
+                        currentBlock = {
+                            index: newResultMatch[1],
+                            title: '',
+                            url: '',
+                            source: '',
+                            snippet: '',
+                            date: ''
+                        };
+                        // Check if there's content after the number
+                        const afterNumber = newResultMatch[2].trim();
+                        if (afterNumber && !afterNumber.startsWith('标题') && !afterNumber.startsWith('URL')) {
+                            currentBlock.title = afterNumber;
+                        }
+                        continue;
+                    }
+
+                    if (!currentBlock) continue;
+
+                    // Parse field lines
+                    if (trimmedLine.startsWith('标题:') || trimmedLine.startsWith('标题：')) {
+                        currentBlock.title = trimmedLine.replace(/^标题[:：]\s*/, '').trim();
+                    } else if (trimmedLine.startsWith('URL:') || trimmedLine.startsWith('URL：') || trimmedLine.startsWith('链接:')) {
+                        currentBlock.url = trimmedLine.replace(/^(URL|链接)[:：]\s*/, '').trim();
+                    } else if (trimmedLine.startsWith('来源:') || trimmedLine.startsWith('来源：') || trimmedLine.startsWith('网站:')) {
+                        currentBlock.source = trimmedLine.replace(/^(来源|网站)[:：]\s*/, '').trim();
+                    } else if (trimmedLine.startsWith('日期:') || trimmedLine.startsWith('日期：')) {
+                        currentBlock.date = trimmedLine.replace(/^日期[:：]\s*/, '').trim();
+                    } else if (trimmedLine.startsWith('摘要:') || trimmedLine.startsWith('摘要：') || trimmedLine.startsWith('内容:')) {
+                        currentBlock.snippet = trimmedLine.replace(/^(摘要|内容)[:：]\s*/, '').trim();
+                    }
+                }
+
+                // Don't forget the last block
+                if (currentBlock) {
+                    resultBlocks.push(currentBlock);
+                }
+
+                // If we found structured results, render them
+                if (resultBlocks.length > 0) {
+                    const count = resultBlocks.length;
+                    let html = `<div class="search-results">
+                        <div class="result-header">
+                            <span class="result-icon">🔍</span>
+                            <span>搜索: 找到 ${count} 个结果</span>
+                        </div>
+                        <div class="result-list-expandable">`;
+
+                    resultBlocks.forEach((block, idx) => {
+                        const itemId = `search-item-${Date.now()}-${idx}`;
+                        const icon = getResultIcon(block.source);
+                        const title = block.title || '无标题';
+                        const snippet = block.snippet || '';
+                        const source = block.source || '';
+                        const date = block.date || '';
+
+                        html += `
+                            <div class="search-item-expandable" onclick="toggleSearchItem('${itemId}')">
+                                <div class="search-item-header">
+                                    <span class="search-item-icon">${icon}</span>
+                                    <span class="search-item-title">${escapeHtml(title)}</span>
+                                </div>
+                                <div class="search-item-detail" id="${itemId}" style="display: none;">
+                                    ${snippet ? `<div class="search-item-snippet">${escapeHtml(snippet)}</div>` : ''}
+                                    ${source || date ? `<div class="search-item-meta">${escapeHtml(source)}${date ? ' · ' + escapeHtml(date) : ''}</div>` : ''}
+                                    ${block.url ? `<div class="search-item-url">${escapeHtml(block.url)}</div>` : ''}
+                                </div>
+                            </div>`;
+                    });
+
+                    html += `</div></div>`;
+                    return html;
+                }
+
+                // Fallback: show as plain text
+                return `<details><summary>查看结果 (${result.length} 字符)</summary><pre>${escapeHtml(String(result).substring(0, 2000))}...</pre></details>`;
+            } catch (e) {
+                console.error('Error formatting search results:', e);
+                return `<div class="result-text">结果解析失败</div>`;
+            }
+        }
+
+        // Format ref detail result - expandable card with full snippet
+        function formatRefDetail(result) {
+            try {
+                const resultStr = String(result);
+
+                // Parse the structured result
+                // Format: [n] Title\n来源: source (date)\n\n完整摘要:\nsnippet\n\n链接: url
+                const lines = resultStr.split('\n');
+                let title = '';
+                let source = '';
+                let date = '';
+                let snippet = '';
+                let url = '';
+                let inSnippet = false;
+
+                for (const line of lines) {
+                    const trimmed = line.trim();
+                    if (trimmed.match(/^\[\d+\]/)) {
+                        title = trimmed.replace(/^\[\d+\]\s*/, '');
+                    } else if (trimmed.startsWith('来源:')) {
+                        const match = trimmed.match(/来源:\s*(.+?)(?:\s*\(([^)]+)\))?$/);
+                        if (match) {
+                            source = match[1] || '';
+                            date = match[2] || '';
+                        }
+                    } else if (trimmed.startsWith('完整摘要:')) {
+                        inSnippet = true;
+                        snippet = trimmed.replace('完整摘要:', '').trim();
+                    } else if (trimmed.startsWith('链接:')) {
+                        inSnippet = false;
+                        url = trimmed.replace('链接:', '').trim();
+                    } else if (inSnippet) {
+                        snippet += (snippet ? '\n' : '') + line;
+                    }
+                }
+
+                const icon = getResultIcon(source);
+                const uniqueId = 'refdetail-' + Date.now();
+
+                return `
+                    <div class="ref-detail-card" onclick="toggleRefDetailCard('${uniqueId}')">
+                        <div class="ref-detail-header">
+                            <span class="ref-icon">${icon}</span>
+                            <span class="ref-title">${escapeHtml(title)}</span>
+                            <span class="ref-expand-hint">📖 点击展开完整摘要</span>
+                        </div>
+                        <div class="ref-meta">
+                            ${source ? `<span class="ref-source">${escapeHtml(source)}</span>` : ''}
+                            ${date ? `<span class="ref-date">${escapeHtml(date)}</span>` : ''}
+                        </div>
+                        <div class="ref-full-snippet" id="${uniqueId}" style="display:none">
+                            <pre>${escapeHtml(snippet)}</pre>
+                            ${url ? `<a href="${escapeHtml(url)}" target="_blank" class="ref-link">🔗 查看原文</a>` : ''}
+                        </div>
+                    </div>
+                `;
+            } catch (e) {
+                console.error('Error formatting ref detail:', e);
+                return `<div class="result-text">${escapeHtml(String(result))}</div>`;
+            }
+        }
+
+        // Toggle ref detail card expand/collapse
+        function toggleRefDetailCard(id) {
+            const el = document.getElementById(id);
+            if (el) {
+                el.style.display = el.style.display === 'none' ? 'block' : 'none';
+            }
+        }
+
+        // Format Python code execution result - handles base64 images
+        function formatPythonCodeResult(result) {
+            try {
+                const resultStr = String(result);
+
+                // Check for base64 images (data:image/...)
+                const imagePattern = /!\[([^\]]*)\]\((data:image\/[^)]+)\)/g;
+                const images = [];
+                let match;
+                while ((match = imagePattern.exec(resultStr)) !== null) {
+                    images.push({
+                        alt: match[1],
+                        src: match[2]
+                    });
+                }
+
+                // Remove image markdown from text for display
+                let textContent = resultStr.replace(imagePattern, '').trim();
+
+                // Parse stdout section
+                const stdoutMatch = textContent.match(/\*\*输出\*\*:\s*```\n?([\s\S]*?)\n?```/);
+                const stdout = stdoutMatch ? stdoutMatch[1].trim() : '';
+
+                // Remove the stdout section from remaining text
+                textContent = textContent.replace(/\*\*输出\*\*:\s*```[\s\S]*?```/, '').trim();
+                textContent = textContent.replace(/\*\*生成了 \d+ 张图片\*\*/, '').trim();
+
+                let html = '<div class="python-result">';
+
+                // Show stdout
+                if (stdout) {
+                    html += `<div class="python-stdout"><strong>输出：</strong><pre>${escapeHtml(stdout)}</pre></div>`;
+                }
+
+                // Show images
+                if (images.length > 0) {
+                    html += '<div class="python-images">';
+                    images.forEach((img, i) => {
+                        html += `<div class="python-image-container">
+                            <img src="${img.src}" alt="${escapeHtml(img.alt || '图片' + (i + 1))}" class="python-image" onclick="window.open('${img.src}', '_blank')" />
+                        </div>`;
+                    });
+                    html += '</div>';
+                }
+
+                // If no stdout and no images, show the raw result
+                if (!stdout && images.length === 0) {
+                    html += `<div class="python-raw">${escapeHtml(resultStr.substring(0, 500))}</div>`;
+                }
+
+                html += '</div>';
+                return html;
+            } catch (e) {
+                console.error('Error formatting Python result:', e);
+                return `<div class="result-text">${escapeHtml(String(result).substring(0, 500))}</div>`;
+            }
+        }
+
+        // Get icon based on source
+        function getResultIcon(source) {
+            const s = (source || '').toLowerCase();
+            if (s.includes('新浪') || s.includes('sina')) return '📰';
+            if (s.includes('网易') || s.includes('163')) return '📋';
+            if (s.includes('财经') || s.includes('金融') || s.includes('证券')) return '💹';
+            if (s.includes('百度') || s.includes('baidu')) return '🔷';
+            if (s.includes('知乎')) return '💬';
+            if (s.includes('微信') || s.includes('公众号')) return '💚';
+            return '📄';
+        }
+
+        // Toggle search item detail
+        function toggleSearchItem(itemId) {
+            const detail = document.getElementById(itemId);
+            if (detail) {
+                detail.style.display = detail.style.display === 'none' ? 'block' : 'none';
+            }
+        }
+
+        // Handle error
+        function handleError(data, thinkingProcess) {
+            const errorDiv = document.createElement('div');
+            errorDiv.className = 'error';
+            errorDiv.textContent = `❌ 错误: ${data.error || '未知错误'}`;
+            thinkingProcess.appendChild(errorDiv);
+        }
+
+        // Get tool icon
+        function getToolIcon(toolName) {
+            const icons = {
+                'web_search': '🔍',
+                'baidu_search': '🔍',  // Legacy fallback
+                'google_search': '🔍',
+                'scrape_website': '🌐',
+                'execute_python': '🐍',
+                'run_python_code': '🐍',  // Legacy fallback
+                'python_execute': '🐍',
+                'generate_code': '💻',
+                'review_code': '🔍',
+                'deep_think': '🧠',
+                'reasoning': '🧠',  // Legacy fallback
+                'analyze_image': '👁️',
+                'visual_question_answering': '👁️',  // Legacy fallback
+                'ocr_document': '📄',
+                'parse_document': '📄',  // Legacy fallback
+                'get_ref_detail': '📋',
+                'Partial Summary': '💡'
+            };
+            return icons[toolName] || '🔧';
+        }
+
+        // Get tool display name
+        function getToolDisplayName(toolName, input) {
+            if ((toolName === 'web_search' || toolName === 'baidu_search') && input.query) {
+                return `搜索: "${input.query}"`;
+            }
+            if (toolName === 'google_search' && input.query) {
+                return `Google搜索: "${input.query}"`;
+            }
+            return toolName;
+        }
+
+        // Format markdown (enhanced version)
+        // renderBoxed: if true, renders \boxed{...} as .math-box; otherwise renders as strong text
+        function formatMarkdown(text, renderBoxed = false) {
+            if (!text) return '';
+
+            // Handle \boxed{}
+            if (renderBoxed) {
+                text = text.replace(/\\boxed\{(.*?)\}/g, '<div class="math-box">$1</div>');
+            } else {
+                // In thinking process, just bold it to avoid confusion with final answer
+                text = text.replace(/\\boxed\{(.*?)\}/g, '<strong>$1</strong>');
+            }
+
+            // Convert LaTeX aligned format to HTML table
+            text = text.replace(/\\begin\{aligned\}([\s\S]*?)\\end\{aligned\}/g, function (match, content) {
+                const lines = content.trim().split('\\\\').map(line => line.trim()).filter(line => line);
+                if (lines.length === 0) return match;
+
+                let html = '<table class="data-table"><tbody>';
+                lines.forEach(line => {
+                    // Remove \text{} wrapper and & alignment markers
+                    let cleanLine = line
+                        .replace(/\\text\{([^}]*)\}/g, '$1')
+                        .replace(/&/g, '')
+                        .replace(/\s+/g, ' ')
+                        .trim();
+
+                    // Try to parse "Year: Value" format
+                    const match = cleanLine.match(/(\d{4})年?[:\s：]+(.+)/);
+                    if (match) {
+                        html += `<tr><td>${match[1]}年</td><td>${match[2]}</td></tr>`;
+                    } else if (cleanLine) {
+                        html += `<tr><td colspan="2">${cleanLine}</td></tr>`;
+                    }
+                });
+                html += '</tbody></table>';
+                return html;
+            });
+
+            // Convert markdown tables to HTML
+            text = text.replace(/\|(.+)\|\n\|[-:\s|]+\|\n((?:\|.+\|\n?)+)/g, function (match, header, rows) {
+                const headerCells = header.split('|').map(cell => cell.trim()).filter(cell => cell);
+                const rowLines = rows.trim().split('\n');
+
+                let html = '<table class="data-table"><thead><tr>';
+                headerCells.forEach(cell => {
+                    html += `<th>${cell}</th>`;
+                });
+                html += '</tr></thead><tbody>';
+
+                rowLines.forEach(row => {
+                    const cells = row.split('|').map(cell => cell.trim()).filter(cell => cell);
+                    html += '<tr>';
+                    cells.forEach(cell => {
+                        html += `<td>${cell}</td>`;
+                    });
+                    html += '</tr>';
+                });
+
+                html += '</tbody></table>';
+                return html;
+            });
+
+            // Convert simple list-like data to table
+            const dataPattern = /^([\d年月日：:\s\-]+)[:：]\s*(.+)$/gm;
+            let hasDataRows = false;
+            const dataRows = [];
+            let tempText = text;
+
+            tempText.replace(dataPattern, (match, label, value) => {
+                dataRows.push({ label: label.trim(), value: value.trim() });
+                hasDataRows = true;
+            });
+
+            if (hasDataRows && dataRows.length >= 3) {
+                let tableHtml = '<table class="data-table"><tbody>';
+                dataRows.forEach(row => {
+                    tableHtml += `<tr><td>${row.label}</td><td>${row.value}</td></tr>`;
+                });
+                tableHtml += '</tbody></table>';
+
+                // Replace all matched lines with the table
+                text = text.replace(new RegExp(dataPattern.source.replace(/\^/g, '').replace(/\$/g, ''), 'gm'), '');
+                text = tableHtml + text;
+            }
+
+            // Standard markdown formatting
+            text = text
+                .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+                .replace(/\*(.*?)\*/g, '<em>$1</em>')
+                .replace(/`(.*?)`/g, '<code>$1</code>')
+                .replace(/### (.*?)$/gm, '<h4>$1</h4>')
+                .replace(/## (.*?)$/gm, '<h3>$1</h3>')
+                .replace(/# (.*?)$/gm, '<h2>$1</h2>');
+
+            // LaTeX text formatting
+            text = text
+                .replace(/\\textbf\{([^}]*)\}/g, '<strong>$1</strong>')
+                .replace(/\\textit\{([^}]*)\}/g, '<em>$1</em>')
+                .replace(/\\underline\{([^}]*)\}/g, '<u>$1</u>')
+                .replace(/\\texttt\{([^}]*)\}/g, '<code>$1</code>')
+                .replace(/\\text\{([^}]*)\}/g, '$1')
+                .replace(/\\emph\{([^}]*)\}/g, '<em>$1</em>')
+                .replace(/\\textrm\{([^}]*)\}/g, '<span style="font-family: serif">$1</span>')
+                .replace(/\\textsc\{([^}]*)\}/g, '<span style="font-variant: small-caps">$1</span>')
+                .replace(/\\section\{([^}]*)\}/g, '<h2>$1</h2>')
+                .replace(/\\subsection\{([^}]*)\}/g, '<h3>$1</h3>')
+                .replace(/\\subsubsection\{([^}]*)\}/g, '<h4>$1</h4>')
+                .replace(/\\newline/g, '<br>')
+                .replace(/\\\\/g, '<br>');
+
+            // Markdown images: ![alt](url) - support both HTTP URLs and data URLs
+            text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, function (match, alt, url) {
+                const safeAlt = escapeHtml(alt || '图片');
+                // Create clickable image that opens in new tab
+                return `<div class="markdown-image-container">
+                    <img src="${url}" alt="${safeAlt}" class="markdown-image" onclick="window.open('${url}', '_blank')" />
+                    ${alt ? `<div class="markdown-image-caption">${safeAlt}</div>` : ''}
+                </div>`;
+            });
+
+            return text.replace(/\n/g, '<br>');
+        }
+
+        // Format final answer with citations and references styling
+        // Uses globalReferences to recall full data for each citation
+        function formatFinalAnswer(text) {
+            if (!text) return '';
+
+            // First apply basic markdown formatting, enabling boxed rendering for final answer
+            text = formatMarkdown(text, true);
+
+            // Remove any LLM-generated References section (we'll generate our own)
+            const refPatterns = ['References:', 'References', '参考来源:', '引用来源:'];
+            for (const pattern of refPatterns) {
+                const idx = text.indexOf(pattern);
+                if (idx !== -1) {
+                    // Remove from References header to end of text
+                    text = text.substring(0, idx);
+                    break;
+                }
+            }
+
+            // Collect all citation numbers used in the text
+            const citationMatches = [...text.matchAll(/\[(\d+)\]/g)];
+            const usedNums = [...new Set(citationMatches.map(m => parseInt(m[1])))].sort((a, b) => a - b);
+
+            // Style citations in main content as superscript
+            const styledText = text.replace(/\[(\d+)\]/g, '<sup class="citation">[$1]</sup>');
+
+            // Generate References section from globalReferences
+            if (usedNums.length > 0 && Object.keys(globalReferences).length > 0) {
+                let refsHtml = '<div class="references-section"><div class="references-header">References</div><div class="references-list">';
+
+                usedNums.forEach(num => {
+                    const ref = globalReferences[num];
+                    if (ref) {
+                        const icon = getRefIcon(ref.source);
+                        const itemId = `ref-detail-${num}`;
+                        refsHtml += `
+                            <div class="reference-item-expandable" onclick="toggleRefDetail('${itemId}')">
+                                <div class="ref-header">
+                                    <span class="ref-icon">${icon}</span>
+                                    <span class="ref-number">[${num}]</span>
+                                    <span class="ref-title">${escapeHtml(ref.title || '未知标题')}</span>
+                                </div>
+                                <div class="ref-detail" id="${itemId}" style="display:none">
+                                    ${ref.snippet ? `<div class="ref-snippet">${escapeHtml(ref.snippet)}</div>` : ''}
+                                    <div class="ref-meta">
+                                        ${ref.source ? `<span class="ref-source">${escapeHtml(ref.source)}</span>` : ''}
+                                        ${ref.date ? `<span class="ref-date">${escapeHtml(ref.date)}</span>` : ''}
+                                    </div>
+                                </div>
+                            </div>`;
+                    } else {
+                        // Reference not found in globalReferences, show placeholder
+                        refsHtml += `
+                            <div class="reference-item">
+                                <span class="ref-number">[${num}]</span>
+                                <span class="ref-title">来源 ${num}</span>
+                            </div>`;
+                    }
+                });
+
+                refsHtml += '</div></div>';
+                return styledText + refsHtml;
+            }
+
+            return styledText;
+        }
+
+        // Get icon based on source name
+        function getRefIcon(source) {
+            const s = (source || '').toLowerCase();
+            if (s.includes('新浪') || s.includes('sina')) return '📰';
+            if (s.includes('网易') || s.includes('163')) return '📋';
+            if (s.includes('财经') || s.includes('金融') || s.includes('证券')) return '💹';
+            if (s.includes('百度') || s.includes('baidu') || s.includes('百家')) return '🔷';
+            if (s.includes('知乎')) return '💬';
+            if (s.includes('微信') || s.includes('公众号')) return '💚';
+            if (s.includes('腾讯') || s.includes('qq')) return '🐧';
+            if (s.includes('人民') || s.includes('央视') || s.includes('新华')) return '🏛️';
+            return '📄';
+        }
+
+        // Toggle reference detail visibility
+        function toggleRefDetail(itemId) {
+            const detail = document.getElementById(itemId);
+            if (detail) {
+                detail.style.display = detail.style.display === 'none' ? 'block' : 'none';
+            }
+        }
+
+        // Escape HTML
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // Generate UUID
+        function generateUUID() {
+            return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+                const r = Math.random() * 16 | 0;
+                const v = c === 'x' ? r : (r & 0x3 | 0x8);
+                return v.toString(16);
+            });
+        }
+
+        // Scroll to bottom
+        function scrollToBottom() {
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        // Cleanup
+        function cleanup() {
+            if (currentEventSource) {
+                currentEventSource.close();
+                currentEventSource = null;
+            }
+            // Reset button states
+            queryInput.disabled = false;
+            sendBtn.disabled = false;
+            sendBtn.style.display = 'flex';
+            stopBtn.style.display = 'none';
+            queryInput.value = '';
+            queryInput.style.height = 'auto';
+            queryInput.focus();
+
+            // Hide loading indicator if still visible
+            const loadingIndicator = document.querySelector('.loading-indicator');
+            if (loadingIndicator) {
+                loadingIndicator.style.display = 'none';
+            }
+        }
+    </script>
+</body>
+
+</html>
