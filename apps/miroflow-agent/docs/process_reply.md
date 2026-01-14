@@ -34,6 +34,10 @@
 [如果是 subagent](../../../apps/miroflow-agent/src/core/orchestrator.py#L919)
 [如果是 常规工具调用](../../../apps/miroflow-agent/src/core/orchestrator.py#L967)
 [Orchestrator await self.main_agent_tool_manager.execute_tool_call(](../../../apps/miroflow-agent/src/core/orchestrator.py#L994)
+    [tool_result = await session.call_tool(](../../../libs/miroflow-tools/src/miroflow_tools/manager.py#L257)
+    [async with ClientSession(](../../../libs/miroflow-tools/src/miroflow_tools/manager.py#L283)
+        这里的ClientSession是mcp的客户端
+        
 [Orchestrator self.tool_executor.post_process_tool_call_result(](../../../apps/miroflow-agent/src/core/orchestrator.py#L1006)
 发送工具执行结果
 

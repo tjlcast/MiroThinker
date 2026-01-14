@@ -28,6 +28,19 @@
       "cwd": "${workspaceFolder}/apps/web-demo"
     },
     {
+      "name": "Launch Tool Manager Test",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/test_tool_execution.py",
+      "console": "integratedTerminal",
+      "env": {
+        "DEFAULT_AGENT_SET": "mirothinker_v1.5_keep5_max200",
+        "DEFAULT_LLM_PROVIDER": "openai",
+        "BASE_URL": "http://localhost:61002/v1"
+      },
+      "cwd": "${workspaceFolder}"
+    },
+    {
       "name": "npm run dev",
       "type": "node",
       "request": "launch",
